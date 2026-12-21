@@ -11,11 +11,11 @@ You can find suitable source images in the [DDB search results](https://www.deut
 ![Screenshot of DDBmeme](https://raw.githubusercontent.com/mbuechner/ddbmeme/master/DDBmeme.png "DDBmeme")
 
 ## Run with Docker
-Build locally until the first verified GHCR release is available.
+Run the latest verified Linux amd64 image from GHCR.
 
 ```bash
-docker build --platform linux/amd64 -t ddbmeme .
-docker run -d --rm --read-only --cap-drop=ALL --user 1000710000:0 -p 127.0.0.1:8080:8080 ddbmeme
+docker run -d --rm --platform linux/amd64 --read-only --cap-drop=ALL --user 1000710000:0 \
+  -p 127.0.0.1:8080:8080 ghcr.io/mbuechner/ddbmeme/ddbmeme:verified
 curl --retry 30 --retry-connrefused --retry-delay 1 -fsS http://localhost:8080/healthz
 ```
 
@@ -78,55 +78,42 @@ Startup logs include explicit `"[Startup] ..."` messages so readiness and prewar
 
 ### Container releases
 
-[Digestwerk](https://github.com/mbuechner/digestwerk/tree/56b281c21174a277294ab227e365f2c596605792) checks the pinned Python base, pip requirements and Django tests in `ddbmeme / checks`. Memegen uses its pinned source archive and upstream `poetry.lock`. The two Gunicorn processes share one Linux amd64 image built from the repository root. Django starts after Memegen answers on port 5001. No separate worker needs a probe.
+[Digestwerk](https://github.com/mbuechner/digestwerk/tree/56b281c21174a277294ab227e365f2c596605792) delivers one Linux amd64 image from `.`. Django uses pip and `DDBmeme/requirements.txt`. Memegen uses the pinned archive's `poetry.lock`. Both run under Supervisor. The startup script waits for Memegen on `:5001/test` before Django exposes `:8080/healthz`.
 
-After checks on `master`, the publisher creates the stable GitHub Release `ddbmeme-<commit>`, checks out its tag and reuses or builds `candidate-<commit>`. The root context includes documentation commits. Syft must find Django and OS packages. Trivy blocks CRITICAL and fixable HIGH findings. An anonymous pull, HTTP 200 on `/healthz` and Cosign verification of both image and CycloneDX attestation precede `:verified`. A held release fails the result job and leaves the tag unchanged. The daily run at 06:17 UTC rechecks the candidate.
+The [master ruleset](https://github.com/mbuechner/ddbmeme/rules/30099350) requires an up-to-date PR and `ddbmeme / checks`. The [Renovate preset](https://github.com/mbuechner/digestwerk/blob/main/default.json) allows eligible digest and patch updates to auto-merge. Major versions require review. [Python 3.15](https://github.com/mbuechner/ddbmeme/pull/12) remains open. The migration used the self-hosted Renovate CLI.
+
+Every changed root commit, including documentation, gets a published `ddbmeme-<commit>` release. The publisher builds its tag once and retains `candidate-<commit>` for daily scans at 06:17 UTC. Trivy blocks CRITICAL and fixable HIGH findings. Only a public candidate with a successful probe and verified Cosign image signature and CycloneDX attestation advances to `:verified`.
+
+#### Verified on 2026-12-21
+
+- Renovate [#10](https://github.com/mbuechner/ddbmeme/pull/10) changed only the Python base from `b47659d2…` to `2dafa4c9…`. The [isolated run](https://github.com/mbuechner/ddbmeme/actions/runs/50750112658) built once and scanned `sha256:57902867ff42aa9b157137f53fc7c29578d985f3a188dc2ba9160057e555b5d1` twice.
+- Renovate [#11](https://github.com/mbuechner/ddbmeme/pull/11) updated urllib3 2.8.0 → 2.8.1. Both updates passed checks and landed via [#9](https://github.com/mbuechner/ddbmeme/pull/9). The [GitHub Release](https://github.com/mbuechner/ddbmeme/releases/tag/ddbmeme-03419adca4e1efc14a9e0927bd9d16d218dbde25) produced the GHCR digest below in [one build](https://github.com/mbuechner/ddbmeme/actions/runs/50751372357). The [rescan](https://github.com/mbuechner/ddbmeme/actions/runs/50751915094) reused it. Both scans were clear. The signed inventory included 85 Python components (Django, Sanic and urllib3 2.8.1) and 67 Alpine packages. All 12 layers passed anonymous download and checksum verification.
+- In the [isolated Podman test](https://github.com/mbuechner/ddbmeme/actions/runs/50750942056), three checks of an injected HIGH finding created one simulated issue and kept local `rolling` at `sha256:6dc55fb36e91d6b5fbe0cebb2fa8dcf41ec34ca220ed06dbb026cabe8a86f9ee`. After a forced 404, a new pod returned HTTP 200 with the original `imageID` of `sha256:02a25b1ca6357fe25a5e4b8e518b3f9e3ef21f80098981ee622e57a4720be74a`. The withdrawn digest stayed blocked. No approved test namespace was available. Live ImageStream import, deployment trigger and OpenShift rollback remain untested.
 
 ```bash
 python -m pip install -r DDBmeme/requirements.txt && python -m pip check
 (cd DDBmeme && python manage.py check && python manage.py test)
-# Once the workflow is on master
-gh workflow run ddbmeme.yml --ref master
-image=ghcr.io/mbuechner/ddbmeme/ddbmeme
-digest=$(regctl image digest "$image:verified")
-gh workflow run ddbmeme.yml --ref master -f digest="$digest"  # audit only
-gh workflow run rehearsal.yml --ref master                  # isolated registry and pods
-```
+docker build --platform linux/amd64 -t ddbmeme .
 
-#### Verification record
-
-[PR #9](https://github.com/mbuechner/ddbmeme/pull/9) ran the [isolated rehearsal](https://github.com/mbuechner/ddbmeme/actions/runs/50749068301). One build, two Trivy scans without blockers, 85 Python and 67 Alpine components, image and SBOM verified with a temporary key. Three checks of one injected HIGH finding produced a single simulated issue and no change to local `rolling`. A forced HTTP 404 then restored the healthy manifest in a new Podman pod with HTTP 200 and the original config ID. The withdrawn digest stayed blocked.
-
-```text
-healthy   sha256:4c35ccb8dc1481ba943550390c3d1b576a19949313565da44fc0055a75d821df
-withdrawn sha256:a8cc25e0c17f8cace5f4eb2c80baaca234dbe9cb330392c4664e8b019c342922
-imageID   sha256:af52e6a8f6d63e93771071c6c0c07515afdd0f5ab8ec12f21b3f8b1aa758dc29
-```
-
-The [test workflow](.github/workflows/rehearsal.yml) retains evidence for 30 days. Check the digest, both pod IDs and the two scan times with the following commands.
-
-```bash
-gh run download 50749068301 -n rehearsal -D evidence
+digest=sha256:d09ac546f7c38181157e05f37a5966bed8f9e107e0fc49d1074654c82a566832
+image="ghcr.io/mbuechner/ddbmeme/ddbmeme@$digest"
+identity=(--certificate-identity https://github.com/mbuechner/digestwerk/.github/workflows/delivery.yml@56b281c21174a277294ab227e365f2c596605792
+          --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          --certificate-github-workflow-repository mbuechner/ddbmeme)
+cosign verify "${identity[@]}" "$image"
+cosign verify-attestation "${identity[@]}" --type cyclonedx "$image"
+gh workflow run ddbmeme.yml --ref master -f digest="$digest"  # historical audit only
+gh workflow run ddbmeme.yml --ref master                     # recheck current candidate
+gh workflow run rehearsal.yml --ref master                   # isolated drill
+gh run download 50750942056 -n rehearsal -D evidence         # available for 30 days
 jq '{builds,scans,notifications,rolling,before,after}' evidence/rollback.json
-jq -r '.components[].purl // empty' evidence/*.cdx.json | grep -E '^pkg:(apk/|pypi/(django|sanic|urllib3)@)'
 ```
-
-The self-hosted Renovate CLI proposed both changes independently against the migration branch. Each passed `ddbmeme / checks`, GitGuardian and its own isolated rehearsal before merge into [PR #9](https://github.com/mbuechner/ddbmeme/pull/9). These are runner-local manifests. Each rehearsal builds once and rescans the same candidate without rebuilding. The migration PR also tests the combined tree separately.
-
-| Update | Rehearsal manifest |
-| --- | --- |
-| [#10](https://github.com/mbuechner/ddbmeme/pull/10) changed only the Python base from `b47659d2…` to `2dafa4c9…` | [`sha256:57902867ff42aa9b157137f53fc7c29578d985f3a188dc2ba9160057e555b5d1`](https://github.com/mbuechner/ddbmeme/actions/runs/50750112658) |
-| [#11](https://github.com/mbuechner/ddbmeme/pull/11) changed urllib3 2.8.0 → 2.8.1, confirmed in the signed SBOM | [`sha256:a9ebe8c65417b4775c35f60bab0503762d83d03000e68b78e1d010a182d9a9d7`](https://github.com/mbuechner/ddbmeme/actions/runs/50750188609) |
-
-[Python 3.15](https://github.com/mbuechner/ddbmeme/pull/12) remains open for review.
-
-Still pending are the merge to `master`, branch protection for `ddbmeme / checks`, platform auto-merge for eligible updates, and confirmation of the published release, anonymous GHCR pull and OIDC signatures. Major versions require review. No test namespace was available for a live ImageStream import, deployment trigger or OpenShift rollback.
 
 ### Docker Compose example
 ```
 services:
   ddbmeme:
-    build: .
+    image: ghcr.io/mbuechner/ddbmeme/ddbmeme:verified
     platform: linux/amd64
     environment:
       SECRET_KEY: ${DDBMEME_SECRET_KEY:?Set DDBMEME_SECRET_KEY}
