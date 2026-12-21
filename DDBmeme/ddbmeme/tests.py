@@ -15,6 +15,13 @@ DDB_URL = f'https://{views.DDB_HOST}/item/{DDB_ITEM}'
 
 
 class SearchTests(SimpleTestCase):
+    @patch('ddbmeme.views.requests.get')
+    def test_openshift_probe(self, get):
+        response = self.client.get('/healthz', HTTP_HOST='localhost')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, b'ok')
+        get.assert_not_called()
+
     def test_home_page_get_and_post(self):
         url = reverse('search_base')
         self.assertContains(self.client.get(url), 'DDBmeme')

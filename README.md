@@ -1,4 +1,4 @@
-![Docker](https://github.com/mbuechner/ddbmeme/workflows/Docker/badge.svg)
+![DDBmeme](https://github.com/mbuechner/ddbmeme/actions/workflows/ddbmeme.yml/badge.svg)
 # DDBmeme: A meme generator for Deutsche Digitale Bibliothek
 
 DDBmeme is an [internet meme](https://en.wikipedia.org/wiki/Internet_meme) generator based on images from the [Deutsche Digitale Bibliothek](https://www.deutsche-digitale-bibliothek.de), Germany's central national portal for culture and science. To create a meme, paste the URL of a DDB object such as [https://www.deutsche-digitale-bibliothek.de/item/CRHMM44XWLG7ZNH55BQ5GSAHTYLXJ7Z4](https://www.deutsche-digitale-bibliothek.de/item/CRHMM44XWLG7ZNH55BQ5GSAHTYLXJ7Z4) into the generator and add your text.
@@ -11,16 +11,12 @@ You can find suitable source images in the [DDB search results](https://www.deut
 ![Screenshot of DDBmeme](https://raw.githubusercontent.com/mbuechner/ddbmeme/master/DDBmeme.png "DDBmeme")
 
 ## Run with Docker
-DDBmeme is published as a container image at:
+Build locally until the first verified GHCR release is available.
 
-https://github.com/mbuechner/ddbmeme/pkgs/container/ddbmeme
-
-Run it locally with:
-```
-docker run -d -p 127.0.0.1:8080:8080 \
-  --env "USE_X_FORWARDED_HOST=0" \
-  --env "ALLOWED_HOSTS=127.0.0.1,localhost" \
-ghcr.io/mbuechner/ddbmeme:latest
+```bash
+docker build --platform linux/amd64 -t ddbmeme .
+docker run -d --rm --read-only --cap-drop=ALL --user 1000710000:0 -p 127.0.0.1:8080:8080 ddbmeme
+curl --retry 30 --retry-connrefused --retry-delay 1 -fsS http://localhost:8080/healthz
 ```
 
 Open http://localhost:8080/ in your browser.
@@ -58,11 +54,7 @@ It does not render templates and does not depend on external APIs, which makes i
 
 ### OpenShift
 
-The sample in `openshift/ddbmeme.yaml` deploys an amd64 container, a Service, and a TLS-terminated Route. Its probes call `/healthz` with `Host: localhost`. Before applying it, provision a secret named `ddbmeme-secret` with a `SECRET_KEY` entry and set `ALLOWED_HOSTS` to `localhost` and your Route hostname.
-
-```
-oc apply -f openshift/ddbmeme.yaml
-```
+Delivery is pinned to GHCR only. The [manifest](openshift/ddbmeme.yaml) targets a future approved test namespace. It expects an ImageStream tracking `:rolling`, the `app` container and a `ddbmeme-secret` with `SECRET_KEY`. Set the Route hostname in `ALLOWED_HOSTS` and retain `localhost` for the probes. Follow [Digestwerk namespace setup](https://github.com/mbuechner/digestwerk/blob/56b281c21174a277294ab227e365f2c596605792/openshift/README.md) for scoped access before enabling deployment.
 
 ### Runtime behavior
 Gunicorn serves Django. Supervisor monitors both Gunicorn processes, retries failures, and shuts down the container if a process reaches the `FATAL` state.
@@ -84,36 +76,58 @@ To avoid a first-request cold start, this setup uses a built-in zero-config star
 
 Startup logs include explicit `"[Startup] ..."` messages so readiness and prewarm behavior are visible in container logs.
 
-### Container build
-1. Clone the repository: `git clone https://github.com/mbuechner/ddbmeme`
-2. Change into the project directory: `cd ddbmeme`
-3. Run `docker build --platform linux/amd64 -t ddbmeme .`
-4. Start the container:
-```
-docker run -d -p 127.0.0.1:8080:8080 \
-  --env "USE_X_FORWARDED_HOST=0" \
-  --env "ALLOWED_HOSTS=127.0.0.1,localhost" \
-ddbmeme
-```
-5. Open http://localhost:8080/ in your browser.
-
 ### Container releases
 
-Publish a stable GitHub Release from a `v`-prefixed tag such as `v1.4.8`. The tag must include the release trigger. It starts the Docker workflow on `master`, which builds the source and Dockerfile from the release tag for `linux/amd64`. Branch and pull request checks run separately in Python CI.
+[Digestwerk](https://github.com/mbuechner/digestwerk/tree/56b281c21174a277294ab227e365f2c596605792) checks the pinned Python base, pip requirements and Django tests in `ddbmeme / checks`. Memegen uses its pinned source archive and upstream `poetry.lock`. The two Gunicorn processes share one Linux amd64 image built from the repository root. Django starts after Memegen answers on port 5001. No separate worker needs a probe.
 
-The Docker workflow runs daily at 06:17 UTC. By default it maintains GitHub's latest stable release. Set the Actions repository variable `CONTAINER_RELEASE_TAG` to a published stable release tag to keep maintaining that version. A changed release commit, changed base image digest, or missing version tag triggers a build. Otherwise the workflow checks the existing digest. The rolling `python:3.13-alpine` base lets Python patch and Alpine updates reach the same container tags. Publish a new GitHub Release for changes to the app or its dependencies. Older releases use the Python base declared in their own Dockerfile.
+After checks on `master`, the publisher creates the stable GitHub Release `ddbmeme-<commit>`, checks out its tag and reuses or builds `candidate-<commit>`. The root context includes documentation commits. Syft must find Django and OS packages. Trivy blocks CRITICAL and fixable HIGH findings. An anonymous pull, HTTP 200 on `/healthz` and Cosign verification of both image and CycloneDX attestation precede `:verified`. A held release fails the result job and leaves the tag unchanged. The daily run at 06:17 UTC rechecks the candidate.
 
-The workflow checks HTTP startup and scans the image and its CycloneDX SBOM when available. Fixable high or critical findings block promotion. Cosign signs the checked digest before the workflow updates the version tag. The maintained release also receives `latest` and `tagged` in the same run.
+```bash
+python -m pip install -r DDBmeme/requirements.txt && python -m pip check
+(cd DDBmeme && python manage.py check && python manage.py test)
+# Once the workflow is on master
+gh workflow run ddbmeme.yml --ref master
+image=ghcr.io/mbuechner/ddbmeme/ddbmeme
+digest=$(regctl image digest "$image:verified")
+gh workflow run ddbmeme.yml --ref master -f digest="$digest"  # audit only
+gh workflow run rehearsal.yml --ref master                  # isolated registry and pods
+```
 
-To run the workflow manually, select `master` under **Actions → Docker → Run workflow** and enter a published `release_tag`. An empty input selects the maintained release. The default smoke check calls `/healthz` on port `8080` as `10001:0`. Manual inputs `http_path`, `http_port`, and `container_user` can override these for older releases. The repository variables `CONTAINER_HTTP_PATH`, `CONTAINER_HTTP_PORT`, `CONTAINER_USER`, `CONTAINER_HTTP_ATTEMPTS`, and `CONTAINER_SBOM_PATH` configure the defaults for all runs.
+#### Verification record
 
-Enable GitHub Actions and allow the repository to write to the GHCR package under **Package settings → Manage Actions access**. The workflow uses the built-in `GITHUB_TOKEN` for dispatch and registry access and GitHub OIDC for signing.
+[PR #9](https://github.com/mbuechner/ddbmeme/pull/9) ran the [isolated rehearsal](https://github.com/mbuechner/ddbmeme/actions/runs/50749068301). One build, two Trivy scans without blockers, 85 Python and 67 Alpine components, image and SBOM verified with a temporary key. Three checks of one injected HIGH finding produced a single simulated issue and no change to local `rolling`. A forced HTTP 404 then restored the healthy manifest in a new Podman pod with HTTP 200 and the original config ID. The withdrawn digest stayed blocked.
+
+```text
+healthy   sha256:4c35ccb8dc1481ba943550390c3d1b576a19949313565da44fc0055a75d821df
+withdrawn sha256:a8cc25e0c17f8cace5f4eb2c80baaca234dbe9cb330392c4664e8b019c342922
+imageID   sha256:af52e6a8f6d63e93771071c6c0c07515afdd0f5ab8ec12f21b3f8b1aa758dc29
+```
+
+The [test workflow](.github/workflows/rehearsal.yml) retains evidence for 30 days. Check the digest, both pod IDs and the two scan times with the following commands.
+
+```bash
+gh run download 50749068301 -n rehearsal -D evidence
+jq '{builds,scans,notifications,rolling,before,after}' evidence/rollback.json
+jq -r '.components[].purl // empty' evidence/*.cdx.json | grep -E '^pkg:(apk/|pypi/(django|sanic|urllib3)@)'
+```
+
+The self-hosted Renovate CLI proposed both changes independently against the migration branch. Each passed `ddbmeme / checks`, GitGuardian and its own isolated rehearsal before merge into [PR #9](https://github.com/mbuechner/ddbmeme/pull/9). These are runner-local manifests. Each rehearsal builds once and rescans the same candidate without rebuilding. The migration PR also tests the combined tree separately.
+
+| Update | Rehearsal manifest |
+| --- | --- |
+| [#10](https://github.com/mbuechner/ddbmeme/pull/10) changed only the Python base from `b47659d2…` to `2dafa4c9…` | [`sha256:57902867ff42aa9b157137f53fc7c29578d985f3a188dc2ba9160057e555b5d1`](https://github.com/mbuechner/ddbmeme/actions/runs/50750112658) |
+| [#11](https://github.com/mbuechner/ddbmeme/pull/11) changed urllib3 2.8.0 → 2.8.1, confirmed in the signed SBOM | [`sha256:a9ebe8c65417b4775c35f60bab0503762d83d03000e68b78e1d010a182d9a9d7`](https://github.com/mbuechner/ddbmeme/actions/runs/50750188609) |
+
+[Python 3.15](https://github.com/mbuechner/ddbmeme/pull/12) remains open for review.
+
+Still pending are the merge to `master`, branch protection for `ddbmeme / checks`, platform auto-merge for eligible updates, and confirmation of the published release, anonymous GHCR pull and OIDC signatures. Major versions require review. No test namespace was available for a live ImageStream import, deployment trigger or OpenShift rollback.
 
 ### Docker Compose example
 ```
 services:
   ddbmeme:
-    image: ghcr.io/mbuechner/ddbmeme:latest
+    build: .
+    platform: linux/amd64
     environment:
       SECRET_KEY: ${DDBMEME_SECRET_KEY:?Set DDBMEME_SECRET_KEY}
       USE_X_FORWARDED_HOST: '0'
@@ -122,4 +136,3 @@ services:
       - "127.0.0.1:8080:8080"
     restart: always
 ```
-

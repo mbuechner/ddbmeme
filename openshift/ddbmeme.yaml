@@ -1,9 +1,27 @@
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: ddbmeme
+spec:
+  tags:
+    - name: rolling
+      from:
+        kind: DockerImage
+        name: ghcr.io/mbuechner/ddbmeme/ddbmeme:rolling
+      importPolicy:
+        scheduled: true
+      referencePolicy:
+        type: Source
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: ddbmeme
   labels:
     app: ddbmeme
+  annotations:
+    image.openshift.io/triggers: >-
+      [{"from":{"kind":"ImageStreamTag","name":"ddbmeme:rolling"},"fieldPath":"spec.template.spec.containers[?(@.name==\"app\")].image"}]
 spec:
   replicas: 1
   selector:
@@ -13,12 +31,14 @@ spec:
     metadata:
       labels:
         app: ddbmeme
+        app.kubernetes.io/instance: ddbmeme
     spec:
+      automountServiceAccountToken: false
       nodeSelector:
         kubernetes.io/arch: amd64
       containers:
-        - name: ddbmeme
-          image: ghcr.io/mbuechner/ddbmeme:latest
+        - name: app
+          image: ghcr.io/mbuechner/ddbmeme/ddbmeme:rolling
           imagePullPolicy: Always
           ports:
             - containerPort: 8080
