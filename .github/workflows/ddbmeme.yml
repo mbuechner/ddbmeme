@@ -1,0 +1,55 @@
+name: DDBmeme
+on:
+  pull_request:
+    branches: [master]
+  merge_group:
+  push:
+    branches: [master]
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+    inputs:
+      digest:
+        description: Optional historical sha256 digest to scan without publishing
+        type: string
+        required: false
+
+permissions: {}
+jobs:
+  ddbmeme:
+    name: ddbmeme
+    uses: mbuechner/digestwerk/.github/workflows/delivery.yml@56b281c21174a277294ab227e365f2c596605792
+    permissions:
+      contents: write
+      packages: write
+      issues: write
+      id-token: write
+    with:
+      service: ddbmeme
+      context: .
+      test_command: |
+        docker buildx build --check --platform linux/amd64 .
+        base=$(awk 'toupper($1) == "FROM" { print $2; exit }' Dockerfile)
+        docker run --rm --platform linux/amd64 -v "$PWD/DDBmeme:/app:ro" -w /app "$base" sh -ec '
+          python -m pip install --no-cache-dir -r requirements.txt
+          python -m pip check
+          python manage.py check
+          python manage.py test
+        '
+      port: 8080
+      ready_path: /healthz
+      app_purl: 'pkg:pypi/django@'
+      audit_digest: ${{ inputs.digest || '' }}
+      registry_only: true
+
+  result:
+    needs: ddbmeme
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require successful verification or audit
+        env:
+          DECISION: ${{ needs.ddbmeme.outputs.decision }}
+        run: |
+          echo "Digestwerk decision = $DECISION"
+          [[ "$DECISION" == verified || "$DECISION" == audited || "$DECISION" == superseded ]]

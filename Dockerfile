@@ -1,4 +1,4 @@
-FROM python:3.13-alpine AS runtime-base
+FROM docker.io/library/python:3.13-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d AS runtime-base
 
 RUN apk upgrade --no-cache && apk add --no-cache \
     curl \
@@ -17,7 +17,6 @@ RUN apk upgrade --no-cache && apk add --no-cache \
 FROM runtime-base AS build
 
 ARG MEMEGEN_GIT_HASH=b38d4ad067308f467d8a981a9cd9a2277d388930
-ARG SOURCE_DATE_EPOCH
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     POETRY_VIRTUALENVS_IN_PROJECT=true
 
@@ -39,14 +38,14 @@ RUN apk add --no-cache \
     openjpeg-dev \
     tiff-dev \
     zlib-dev \
-    && python -m pip install --no-cache-dir 'poetry==2.5.1' 'cyclonedx-bom==9.0.0'
+    && python -m pip install --no-cache-dir 'poetry==2.5.1'
 
 WORKDIR /home/memegen
 RUN curl --fail --location --retry 3 --output /tmp/memegen.tar.gz \
         "https://github.com/jacebrowning/memegen/archive/${MEMEGEN_GIT_HASH}.tar.gz" \
     && tar -xzf /tmp/memegen.tar.gz --strip-components=1 \
     && sed -i 's/Memegen.link/DDBmeme/g' app/settings.py \
-    && poetry install --only main
+    && test -s poetry.lock && poetry install --only main
 
 WORKDIR /home/ddbmeme
 COPY DDBmeme/requirements.txt ./
@@ -54,9 +53,8 @@ RUN python -m venv /opt/ddbmeme-venv \
     && /opt/ddbmeme-venv/bin/python -m pip install --no-cache-dir -r requirements.txt 'supervisor==4.3.0'
 
 COPY DDBmeme/ ./
-RUN /opt/ddbmeme-venv/bin/python manage.py check \
-    && cyclonedx-py environment /opt/ddbmeme-venv --output-reproducible --spec-version 1.6 \
-        --output-file sbom.cdx.json
+RUN /opt/ddbmeme-venv/bin/python -m pip check \
+    && /opt/ddbmeme-venv/bin/python manage.py check
 
 FROM runtime-base
 LABEL maintainer="Michael Büchner <m.buechner@dnb.de>"
@@ -73,6 +71,9 @@ COPY config/supervisord.conf config/ddbmeme-start.sh config/exit-on-fatal.py /et
 # Memegen writes generated files and its template cache as the OpenShift UID.
 RUN mkdir -p /home/memegen/images \
     && chmod -R g=u /home/memegen/images /home/memegen/templates
+
+# Docker populates these writable volumes even with a read-only root filesystem.
+VOLUME ["/tmp", "/home/memegen/images", "/home/memegen/templates"]
 
 WORKDIR /home/ddbmeme
 USER 65534:0
