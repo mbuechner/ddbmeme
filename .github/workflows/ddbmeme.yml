@@ -1,7 +1,6 @@
 name: DDBmeme
 on:
   pull_request:
-    branches: [master]
   merge_group:
   push:
     branches: [master]

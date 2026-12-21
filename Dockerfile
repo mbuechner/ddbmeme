@@ -45,7 +45,9 @@ RUN curl --fail --location --retry 3 --output /tmp/memegen.tar.gz \
         "https://github.com/jacebrowning/memegen/archive/${MEMEGEN_GIT_HASH}.tar.gz" \
     && tar -xzf /tmp/memegen.tar.gz --strip-components=1 \
     && sed -i 's/Memegen.link/DDBmeme/g' app/settings.py \
-    && test -s poetry.lock && poetry install --only main
+    && test -s poetry.lock && poetry install --only main \
+    && .venv/bin/python -m pip check \
+    && .venv/bin/python -m pip uninstall -y pip
 
 WORKDIR /home/ddbmeme
 COPY DDBmeme/requirements.txt ./
@@ -54,9 +56,12 @@ RUN python -m venv /opt/ddbmeme-venv \
 
 COPY DDBmeme/ ./
 RUN /opt/ddbmeme-venv/bin/python -m pip check \
-    && /opt/ddbmeme-venv/bin/python manage.py check
+    && /opt/ddbmeme-venv/bin/python manage.py check \
+    && /opt/ddbmeme-venv/bin/python -m pip uninstall -y pip
 
 FROM runtime-base
+# Installers and their vendored dependencies are only needed at build time.
+RUN python -m pip uninstall -y pip && rm -rf /usr/local/lib/python3.13/ensurepip
 LABEL maintainer="Michael Büchner <m.buechner@dnb.de>"
 
 ENV PATH="/opt/ddbmeme-venv/bin:${PATH}" \
