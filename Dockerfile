@@ -1,4 +1,4 @@
-FROM docker.io/library/python:3.13-alpine@sha256:b47659d21a60135f52f162f9a9234784dcef99bdbaf6cd57c8486bfd0eddb29d AS runtime-base
+FROM docker.io/library/python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e AS runtime-base
 
 RUN apk upgrade --no-cache && apk add --no-cache \
     curl \
